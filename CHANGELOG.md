@@ -1,6 +1,6 @@
 # Changelog
 
-## 5.1.0
+## 5.0.2
 
 Nothing has to change in code that uses 5.0.1.
 

@@ -1,6 +1,6 @@
 # EZ Hitbox
 
-[![Wally](https://img.shields.io/badge/Wally-5.1.0-blue)](https://wally.run/package/breezy1214/hitbox?version=5.1.0)
+[![Wally](https://img.shields.io/badge/Wally-5.0.2-blue)](https://wally.run/package/breezy1214/hitbox?version=5.0.2)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 [![Roblox](https://img.shields.io/badge/Platform-Roblox-00A2FF)](https://create.roblox.com/store/asset/104231461734810/Hitbox)
 
@@ -27,7 +27,7 @@ A flexible, high-performance hitbox system for Roblox games with advanced featur
 
 ```toml
 [dependencies]
-Hitbox = "breezy1214/hitbox@5.1.0"
+Hitbox = "breezy1214/hitbox@5.0.2"
 ```
 
 ### Manual Installation
