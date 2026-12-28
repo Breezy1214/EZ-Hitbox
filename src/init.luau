@@ -19,12 +19,15 @@
 			Lifetime = 5,
 			Debug = true,
 		})
+
+		-- One-shot check, with no hitbox left behind
+		local characters = Hitbox.query({ Size = 15, Height = 16, CFrame = CFrame.new(0, 5, 0) })
 ]]
 
-local CollectionService = game:GetService("CollectionService")
 local RunService = game:GetService("RunService")
 
 local Constants = require(script.Constants)
+local Detection = require(script.Detection)
 local Types = require(script.Types)
 
 local Packages = script.Parent
@@ -33,72 +36,104 @@ local Janitor = require(Packages.Janitor)
 
 -- Cache
 local HitboxCache: { Types.Hitbox } = {}
-local CFrameZero = CFrame.identity
 
--- Overlap params
-local defaultOverlapParams = OverlapParams.new()
-defaultOverlapParams.FilterType = Enum.RaycastFilterType.Exclude
-defaultOverlapParams.FilterDescendantsInstances = {}
+-- Cylinder parts run along their X axis
+local CYLINDER_ROTATION = CFrame.Angles(0, 0, math.pi / 2)
 
 --[[ Helper Functions ]]
 
-local function GetHitPointData(hitboxCFrame: CFrame, targetPart: BasePart): Types.HitPointData?
-	if not targetPart.Parent then
-		return nil
+local function getPartCFrame(area: Types.Area): CFrame
+	if area.SpatialOption == Constants.SPATIAL_OPTION.CYLINDER then
+		return CFrame.new(area.CFrame.Position) * CYLINDER_ROTATION
 	end
-
-	local rayOrigin = hitboxCFrame.Position
-	local rayDirection = (targetPart.Position - rayOrigin).Unit * 100
-
-	local raycastParams = RaycastParams.new()
-	raycastParams.FilterType = Enum.RaycastFilterType.Include
-	raycastParams.FilterDescendantsInstances = { targetPart }
-
-	local result = workspace:Raycast(rayOrigin, rayDirection, raycastParams)
-	if result then
-		return {
-			Object = targetPart,
-			Position = result.Position,
-			Normal = result.Normal,
-			Material = result.Material,
-		}
-	end
-	return nil
+	return area.CFrame
 end
 
-local function GetCharacterHitPointData(hitboxCFrame: CFrame, character: Model): Types.HitPointData?
-	local pivot = character:GetPivot()
-	local rayOrigin = hitboxCFrame.Position
-	local rayDirection = (pivot.Position - rayOrigin).Unit * 100
+local function newPart(area: Types.Area): Part
+	local part = Instance.new("Part")
+	part.Name = "Hitbox_Debug"
+	part.Color = Constants.DEBUG_PART.COLOR
+	part.Transparency = Constants.DEBUG_PART.INVISIBLE_TRANSPARENCY
+	part.Anchored = true
+	part.Massless = true
+	part.CanCollide = false
+	part.CanTouch = false
+	part.CanQuery = false
+	part.CFrame = getPartCFrame(area)
 
-	local raycastParams = RaycastParams.new()
-	raycastParams.FilterType = Enum.RaycastFilterType.Include
-	raycastParams.FilterDescendantsInstances = { character }
-
-	local result = workspace:Raycast(rayOrigin, rayDirection, raycastParams)
-	if result then
-		return {
-			Object = character,
-			Position = result.Position,
-			Normal = result.Normal,
-			Material = result.Material,
-		}
+	local size = area.Size
+	if typeof(size) == "Vector3" then
+		part.Size = size
+	elseif area.Height then
+		part.Shape = Enum.PartType.Cylinder
+		part.Size = Vector3.new(area.Height, size * 2, size * 2)
+	else
+		part.Shape = Enum.PartType.Ball
+		part.Size = Vector3.new(size * 2, size * 2, size * 2)
 	end
-	return nil
+
+	return part
 end
 
-local function GetVectorFromType(cframe: CFrame, vectorType: string?): Vector3
-	if vectorType == "UpVector" then
-		return cframe.UpVector
-	elseif vectorType == "RightVector" then
-		return cframe.RightVector
+local function newArea(params: Types.HitboxParams): Types.Area
+	-- Parse size/shape (support legacy SizeOrPart and new Size/Part)
+	local size: any = params.Size or params.Part or params.SizeOrPart
+	assert(size, "[EZ-Hitbox] Must provide Size, Part, or SizeOrPart!")
+
+	local spatialOption: any = params.SpatialOption
+	local lookingFor: any = params.LookingFor or Constants.DEFAULT_LOOKING_FOR
+	local part: BasePart? = nil
+
+	if params.Height then
+		assert(typeof(size) == "number", "[EZ-Hitbox] Height needs Size to be a radius!")
+		spatialOption = Constants.SPATIAL_OPTION.CYLINDER
+	elseif typeof(size) == "Vector3" then
+		spatialOption = spatialOption or Constants.SPATIAL_OPTION.IN_BOX
+	elseif typeof(size) == "number" then
+		if spatialOption == Constants.SPATIAL_OPTION.IN_BOX or spatialOption == Constants.SPATIAL_OPTION.IN_PART then
+			size = Vector3.new(size, size, size)
+		elseif spatialOption ~= Constants.SPATIAL_OPTION.MAGNITUDE then
+			spatialOption = Constants.SPATIAL_OPTION.IN_RADIUS
+		end
+	elseif typeof(size) == "Instance" and size:IsA("BasePart") then
+		local clone = size:Clone()
+		clone.Color = Constants.DEBUG_PART.COLOR
+		clone.CanCollide = false
+		clone.Anchored = true
+		part = clone
+		size = clone.Size
+		spatialOption = Constants.SPATIAL_OPTION.IN_PART
+	else
+		error("[EZ-Hitbox] Invalid Size/Part type: " .. typeof(size))
 	end
-	return cframe.LookVector
+
+	local area: Types.Area = {
+		Size = size,
+		Height = params.Height,
+		CFrame = params.CFrame or params.InitialCframe or (if part then part.CFrame else CFrame.identity),
+		SpatialOption = spatialOption,
+		LookingFor = lookingFor,
+		Part = part,
+		Blacklist = params.Blacklist,
+		LookIn = params.LookIn,
+		Tag = params.Tag,
+		Filter = params.Filter,
+		LineOfSight = params.LineOfSight,
+		DotProductRequirement = params.DotProductRequirement,
+	}
+
+	if part then
+		part.CFrame = area.CFrame
+	elseif spatialOption == Constants.SPATIAL_OPTION.IN_PART then
+		area.Part = newPart(area)
+	end
+
+	return area
 end
 
 --[[ Hitbox Class ]]
 
-local Hitbox = {} :: Types.Hitbox
+local Hitbox = {} :: Types.Hitbox & { __index: any }
 Hitbox.__index = Hitbox
 
 --[[
@@ -117,53 +152,22 @@ Hitbox.__index = Hitbox
 		})
 ]]
 function Hitbox.new(params: Types.HitboxParams): Types.Hitbox
-	local self = setmetatable({}, Hitbox) :: any
+	local self = setmetatable(newArea(params) :: any, Hitbox) :: any
 
 	self._janitor = Janitor.new()
 	self._destroyed = false
 
-	self.TaggedChars = {}
-	self.TaggedObjects = {}
-	self.SendingChars = {}
-	self.SendingObjects = {}
-	self["Destroy"] = self.Destroy
-
-	-- Parse size/shape (support legacy SizeOrPart and new Size/Part)
-	local sizeOrPart = params.Size or params.Part or params.SizeOrPart
-	assert(sizeOrPart, "[EZ-Hitbox] Must provide Size, Part, or SizeOrPart!")
-
-	if typeof(sizeOrPart) == "Vector3" then
-		self.Size = sizeOrPart
-		self.SpatialOption = params.SpatialOption or Constants.SPATIAL_OPTION.IN_BOX
-	elseif typeof(sizeOrPart) == "number" then
-		self.Size = sizeOrPart
-		-- Number can be radius (InRadius) or magnitude
-		if
-			params.SpatialOption == Constants.SPATIAL_OPTION.IN_BOX
-			or params.SpatialOption == Constants.SPATIAL_OPTION.IN_PART
-		then
-			self.Size = Vector3.new(sizeOrPart, sizeOrPart, sizeOrPart)
-			self.SpatialOption = params.SpatialOption
-		elseif params.SpatialOption == Constants.SPATIAL_OPTION.MAGNITUDE then
-			self.SpatialOption = Constants.SPATIAL_OPTION.MAGNITUDE
-		else
-			self.SpatialOption = Constants.SPATIAL_OPTION.IN_RADIUS
-		end
-	elseif typeof(sizeOrPart) == "Instance" and sizeOrPart:IsA("BasePart") then
-		self.Part = self._janitor:Add(sizeOrPart:Clone())
-		self.Size = self.Part.Size
-		self.SpatialOption = Constants.SPATIAL_OPTION.IN_PART
-		self.Part.Color = Constants.DEBUG_PART.COLOR
-		self.Part.CanCollide = false
-		self.Part.Anchored = true
-	else
-		error("[EZ-Hitbox] Invalid Size/Part type: " .. typeof(sizeOrPart))
+	if self.Part then
+		self._janitor:Add(self.Part)
 	end
 
+	self.TaggedChars = {}
+	self.TaggedObjects = {}
+
 	-- Core settings with defaults
-	self.CFrame = params.CFrame or params.InitialCframe or CFrameZero
-	self.LookingFor = params.LookingFor or Constants.DEFAULT_LOOKING_FOR
+	self.ID = params.ID
 	self.DebounceTime = params.DebounceTime or Constants.DEFAULT_DEBOUNCE_TIME
+	self.CheckInterval = params.CheckInterval or Constants.DEFAULT_CHECK_INTERVAL
 	self.Lifetime = params.Lifetime or params.LifeTime or Constants.DEFAULT_LIFETIME
 	self.DebugMode = params.Debug or Constants.DEFAULT_DEBUG_MODE
 	self.DetectHitPoints = params.DetectHitPoints or false
@@ -171,17 +175,6 @@ function Hitbox.new(params: Types.HitboxParams): Types.Hitbox
 		then params.VelocityPrediction
 		else Constants.DEFAULT_VELOCITY_PREDICTION
 	self.VelocityConstant = params.VelocityConstant or Constants.DEFAULT_VELOCITY_CONSTANT
-
-	-- Generate part for InPart spatial option if needed
-	if self.SpatialOption == Constants.SPATIAL_OPTION.IN_PART and not self.Part then
-		self:_GeneratePart()
-	end
-
-	-- Optional features
-	self.Blacklist = params.Blacklist
-	self.Tag = params.Tag
-	self.ID = params.ID
-	self.DotProductRequirement = params.DotProductRequirement
 
 	-- Create signals
 	self.OnHit = self._janitor:Add(Signal.new())
@@ -216,7 +209,7 @@ end
 		local hitbox = Hitbox.sphere(10, character.HumanoidRootPart.CFrame)
 ]]
 function Hitbox.sphere(radius: number, cframe: CFrame?, params: Types.HitboxParams?): Types.Hitbox
-	local p = params or {} :: Types.HitboxParams
+	local p: Types.HitboxParams = if params then table.clone(params) else {}
 	p.Size = radius
 	p.CFrame = cframe or p.CFrame
 	p.SpatialOption = Constants.SPATIAL_OPTION.IN_RADIUS
@@ -235,7 +228,7 @@ end
 		local hitbox = Hitbox.box(Vector3.new(10, 5, 10), CFrame.new(0, 5, 0))
 ]]
 function Hitbox.box(size: Vector3, cframe: CFrame?, params: Types.HitboxParams?): Types.Hitbox
-	local p = params or {} :: Types.HitboxParams
+	local p: Types.HitboxParams = if params then table.clone(params) else {}
 	p.Size = size
 	p.CFrame = cframe or p.CFrame
 	p.SpatialOption = Constants.SPATIAL_OPTION.IN_BOX
@@ -253,17 +246,46 @@ end
 		local hitbox = Hitbox.fromPart(workspace.SwordHitbox)
 ]]
 function Hitbox.fromPart(part: BasePart, params: Types.HitboxParams?): Types.Hitbox
-	local p = params or {} :: Types.HitboxParams
+	local p: Types.HitboxParams = if params then table.clone(params) else {}
 	p.Part = part
-	p.CFrame = p.CFrame or part.CFrame
 	return Hitbox.new(p)
+end
+
+--[[
+	Returns the targets inside an area once, without creating a hitbox.
+	
+	@param params HitboxParams - Shape and filtering options; timing options are ignored
+	@return {Model | BasePart}
+	
+	Example:
+		local characters = Hitbox.query({
+			Size = 15,
+			Height = 16,
+			CFrame = CFrame.new(explosionPosition),
+			LookIn = { workspace.Characters },
+		})
+]]
+function Hitbox.query(params: Types.HitboxParams): { any }
+	local area = newArea(params)
+	local targets = Detection.findTargets(area)
+	if area.Part then
+		area.Part:Destroy()
+	end
+
+	return targets
 end
 
 --[[ Instance Methods ]]
 
 function Hitbox:LinkToInstance(instance: Instance)
 	assert(instance, "[EZ-Hitbox] No instance provided to link to!")
-	self._janitor:LinkToInstance(instance)
+	self._janitor:Add(
+		instance.Destroying:Connect(function()
+			self:Destroy()
+		end),
+		"Disconnect",
+		"linkedInstance"
+	)
 end
 
 function Hitbox:ClearTaggedCharacters()
@@ -274,370 +296,35 @@ function Hitbox:ClearTaggedObjects()
 	table.clear(self.TaggedObjects)
 end
 
--- Check if target passes dot product requirement
-function Hitbox:_CheckDotProduct(targetPosition: Vector3): boolean
-	local req = self.DotProductRequirement
-	if not req then
-		return true
-	end
+-- Fire events for targets that are not on cooldown
+function Hitbox:_Check()
+	local isLookingForCharacters = self.LookingFor == Constants.LOOKING_FOR.HUMANOID
+	local tagged: { [any]: number } = if isLookingForCharacters then self.TaggedChars else self.TaggedObjects :: any
+	local now = os.clock()
 
-	local vectorToTarget = (targetPosition - req.PartForVector.CFrame.Position).Unit
-	local userVector = GetVectorFromType(req.PartForVector.CFrame, req.VectorType)
-
-	if req.Negative then
-		userVector = userVector * -1
-	end
-
-	return vectorToTarget:Dot(userVector) >= req.DotProduct
-end
-
--- Get spatial query results based on current settings
-function Hitbox:_GetSpatialResults(): { BasePart }
-	local overlapParams = OverlapParams.new()
-	overlapParams.FilterType = Enum.RaycastFilterType.Exclude
-
-	local exclusions = {}
-	if self.Blacklist then
-		for _, item in self.Blacklist do
-			table.insert(exclusions, item)
+	for target, readyAt in tagged do
+		if now >= readyAt then
+			tagged[target] = nil
 		end
 	end
 
-	if self.Part then
-		table.insert(exclusions, self.Part)
-	end
-
-	overlapParams.FilterDescendantsInstances = exclusions
-
-	if self.SpatialOption == Constants.SPATIAL_OPTION.IN_BOX then
-		return workspace:GetPartBoundsInBox(self.CFrame, self.Size :: Vector3, overlapParams)
-	elseif self.SpatialOption == Constants.SPATIAL_OPTION.IN_RADIUS then
-		return workspace:GetPartBoundsInRadius(self.CFrame.Position, self.Size :: number, overlapParams)
-	elseif self.SpatialOption == Constants.SPATIAL_OPTION.IN_PART and self.Part then
-		return workspace:GetPartsInPart(self.Part, overlapParams)
-	end
-
-	return {}
-end
-
--- Process detected parts into characters or objects
-function Hitbox:_ProcessTargets(results: { BasePart })
-	for _, part in results do
-		if not part.Parent then
-			continue
-		end
-
-		if self.LookingFor == Constants.LOOKING_FOR.HUMANOID then
-			local character = part.Parent
-			if not character:IsA("Model") then
-				continue
-			end
-
-			local humanoid = character:FindFirstChildOfClass("Humanoid")
-			if not humanoid then
-				continue
-			end
-
-			-- Tag filtering (if specified)
-			if self.Tag and not CollectionService:HasTag(character, self.Tag) then
-				continue
-			end
-
-			-- Blacklist check
-			if self.Blacklist and table.find(self.Blacklist, character) then
-				continue
-			end
-
-			-- Dot product check
-			if not self:_CheckDotProduct(character:GetPivot().Position) then
-				continue
-			end
-
-			-- Skip if already tagged or in sending queue
-			if self.TaggedChars[character] or table.find(self.SendingChars, character) then
-				continue
-			end
-
-			table.insert(self.SendingChars, character)
-		else
-			-- Object mode
-			if self.Tag and not CollectionService:HasTag(part, self.Tag) then
-				continue
-			end
-
-			-- Blacklist check (also check if descendant of blacklisted)
-			if self.Blacklist then
-				local blacklisted = false
-				for _, item in self.Blacklist do
-					if part == item or part:IsDescendantOf(item :: Instance) then
-						blacklisted = true
-						break
-					end
-				end
-				if blacklisted then
-					continue
-				end
-			end
-
-			if self.TaggedObjects[part] or table.find(self.SendingObjects, part) then
-				continue
-			end
-
-			table.insert(self.SendingObjects, part)
-		end
-	end
-end
-
--- Fire events for accumulated targets
-function Hitbox:_FireEvents()
-	-- Handle characters
-	if #self.SendingChars > 0 then
-		local characters = {}
-		local hitPointData = {}
-
-		for _, character in self.SendingChars do
-			table.insert(characters, character)
-			self.TaggedChars[character] = true
-
-			if self.DetectHitPoints then
-				local data = GetCharacterHitPointData(self.CFrame, character)
-				if data then
-					table.insert(hitPointData, data)
-				end
-			end
-
-			-- Schedule debounce reset
-			if self.DebounceTime > 0 then
-				self._janitor:Add(task.delay(self.DebounceTime, function()
-					if self.TaggedChars and self.TaggedChars[character] then
-						self.TaggedChars[character] = nil
-					end
-				end))
-			end
-		end
-
-		self.OnHit:Fire(characters)
-		if self.DetectHitPoints and #hitPointData > 0 then
-			self.OnHitWithPoint:Fire(hitPointData)
-		end
-
-		table.clear(self.SendingChars)
-	end
-
-	-- Handle objects
-	if #self.SendingObjects > 0 then
-		local objects = {}
-		local hitPointData = {}
-
-		for _, object in self.SendingObjects do
-			table.insert(objects, object)
-			self.TaggedObjects[object] = true
-
-			if self.DetectHitPoints then
-				local data = GetHitPointData(self.CFrame, object)
-				if data then
-					table.insert(hitPointData, data)
-				end
-			end
-
-			if self.DebounceTime > 0 then
-				self._janitor:Add(task.delay(self.DebounceTime, function()
-					if self.TaggedObjects and self.TaggedObjects[object] then
-						self.TaggedObjects[object] = nil
-					end
-				end))
-			end
-		end
-
-		self.HitObject:Fire(objects)
-		if self.DetectHitPoints and #hitPointData > 0 then
-			self.HitObjectWithPoint:Fire(hitPointData)
-		end
-
-		table.clear(self.SendingObjects)
-	end
-end
-
--- Magnitude-based detection
-function Hitbox:_ProcessMagnitude()
-	local radius = self.Size :: number
-	local position = self.CFrame.Position
-	local Players = game:GetService("Players")
-
-	if self.LookingFor ~= Constants.LOOKING_FOR.HUMANOID then
-		-- If using tag filtering, use CollectionService
-		if self.Tag then
-			for _, object in CollectionService:GetTagged(self.Tag) do
-				if not object:IsA("BasePart") or not object.Parent then
-					continue
-				end
-
-				local distance = (position - object.Position).Magnitude
-				if distance > radius then
-					continue
-				end
-
-				-- Blacklist check
-				if self.Blacklist then
-					local blacklisted = false
-					for _, item in self.Blacklist do
-						if object == item or object:IsDescendantOf(item :: Instance) then
-							blacklisted = true
-							break
-						end
-					end
-
-					if blacklisted then
-						continue
-					end
-				end
-
-				if self.TaggedObjects[object] or table.find(self.SendingObjects, object) then
-					continue
-				end
-
-				table.insert(self.SendingObjects, object)
-			end
-		else
-			-- Check all parts in workspace (direct children for performance)
-			for _, instance in workspace:GetChildren() do
-				if not instance:IsA("BasePart") then
-					continue
-				end
-
-				local distance = (position - instance.Position).Magnitude
-				if distance > radius then
-					continue
-				end
-
-				-- Blacklist check
-				if self.Blacklist then
-					local blacklisted = false
-					for _, item in self.Blacklist do
-						if instance == item or instance:IsDescendantOf(item :: Instance) then
-							blacklisted = true
-							break
-						end
-					end
-					if blacklisted then
-						continue
-					end
-				end
-
-				if self.TaggedObjects[instance] or table.find(self.SendingObjects, instance) then
-					continue
-				end
-
-				table.insert(self.SendingObjects, instance)
-			end
-		end
-
+	local targets = Detection.findTargets(self, tagged)
+	if #targets == 0 or self._destroyed then
 		return
 	end
 
-	-- Humanoid detection mode
-	-- If using tag filtering, use CollectionService
-	if self.Tag then
-		for _, instance in CollectionService:GetTagged(self.Tag) do
-			local character = if instance:IsA("Model") then instance else instance.Parent
-			if not character or not character:IsA("Model") then
-				continue
-			end
-
-			if not character:FindFirstChildOfClass("Humanoid") then
-				continue
-			end
-
-			local pivot = character:GetPivot()
-			local distance = (position - pivot.Position).Magnitude
-
-			if distance > radius then
-				continue
-			end
-
-			if self.Blacklist and table.find(self.Blacklist, character) then
-				continue
-			end
-
-			if not self:_CheckDotProduct(pivot.Position) then
-				continue
-			end
-
-			if self.TaggedChars[character] or table.find(self.SendingChars, character) then
-				continue
-			end
-
-			table.insert(self.SendingChars, character)
-		end
-		return
+	local readyAt = if self.DebounceTime > 0 then now + self.DebounceTime else math.huge
+	for _, target in targets do
+		tagged[target] = readyAt
 	end
 
-	-- Check player characters
-	for _, player in Players:GetPlayers() do
-		local character = player.Character
-		if not character or not character:FindFirstChildOfClass("Humanoid") then
-			continue
-		end
+	local hitPoints = if self.DetectHitPoints then Detection.getHitPoints(self.CFrame.Position, targets) else {}
+	local hitSignal = if isLookingForCharacters then self.OnHit else self.HitObject
+	local pointSignal = if isLookingForCharacters then self.OnHitWithPoint else self.HitObjectWithPoint
 
-		local pivot = character:GetPivot()
-		local distance = (position - pivot.Position).Magnitude
-
-		if distance > radius then
-			continue
-		end
-
-		if self.Blacklist and table.find(self.Blacklist, character) then
-			continue
-		end
-
-		if not self:_CheckDotProduct(pivot.Position) then
-			continue
-		end
-
-		if self.TaggedChars[character] or table.find(self.SendingChars, character) then
-			continue
-		end
-
-		table.insert(self.SendingChars, character)
-	end
-
-	-- Check NPCs in workspace (only direct children for performance)
-	for _, instance in workspace:GetChildren() do
-		if not instance:IsA("Model") then
-			continue
-		end
-
-		local humanoid = instance:FindFirstChildOfClass("Humanoid")
-		if not humanoid then
-			continue
-		end
-
-		-- Skip if it's a player character (already checked)
-		local player = Players:GetPlayerFromCharacter(instance)
-		if player then
-			continue
-		end
-
-		local pivot = instance:GetPivot()
-		local distance = (position - pivot.Position).Magnitude
-
-		if distance > radius then
-			continue
-		end
-
-		if self.Blacklist and table.find(self.Blacklist, instance) then
-			continue
-		end
-
-		if not self:_CheckDotProduct(pivot.Position) then
-			continue
-		end
-
-		if self.TaggedChars[instance] or table.find(self.SendingChars, instance) then
-			continue
-		end
-
-		table.insert(self.SendingChars, instance)
+	hitSignal:Fire(targets)
+	if #hitPoints > 0 then
+		pointSignal:Fire(hitPoints)
 	end
 end
 
@@ -647,68 +334,7 @@ end
 	@return {Model | BasePart} - Array of characters or objects in the hitbox
 ]]
 function Hitbox:GetParts(): { Model | BasePart }
-	local found: { Model | BasePart } = {}
-
-	if self.SpatialOption == Constants.SPATIAL_OPTION.MAGNITUDE then
-		self:_ProcessMagnitude()
-		for _, char in self.SendingChars do
-			table.insert(found, char)
-		end
-		table.clear(self.SendingChars)
-	else
-		local results = self:_GetSpatialResults()
-		local seen: { [Instance]: boolean } = {}
-
-		for _, part in results do
-			if not part.Parent then
-				continue
-			end
-
-			if self.LookingFor == Constants.LOOKING_FOR.HUMANOID then
-				local character = part.Parent
-				if not character:IsA("Model") or seen[character] then
-					continue
-				end
-				if not character:FindFirstChildOfClass("Humanoid") then
-					continue
-				end
-				if self.Tag and not CollectionService:HasTag(character, self.Tag) then
-					continue
-				end
-				if self.Blacklist and table.find(self.Blacklist, character) then
-					continue
-				end
-				if not self:_CheckDotProduct(character:GetPivot().Position) then
-					continue
-				end
-				seen[character] = true
-				table.insert(found, character)
-			else
-				if seen[part] then
-					continue
-				end
-				if self.Tag and not CollectionService:HasTag(part, self.Tag) then
-					continue
-				end
-				if self.Blacklist then
-					local blacklisted = false
-					for _, item in self.Blacklist do
-						if part == item or part:IsDescendantOf(item :: Instance) then
-							blacklisted = true
-							break
-						end
-					end
-					if blacklisted then
-						continue
-					end
-				end
-				seen[part] = true
-				table.insert(found, part)
-			end
-		end
-	end
-
-	return found
+	return Detection.findTargets(self)
 end
 
 --[[
@@ -717,14 +343,12 @@ end
 function Hitbox:Start()
 	-- Handle lifetime auto-destroy
 	if self.Lifetime > 0 then
-		self._lifetimeThread = self._janitor:Add(
+		self._janitor:Add(
 			task.delay(self.Lifetime, function()
-				if not self._destroyed then
-					self:Destroy()
-				end
+				self:Destroy()
 			end),
-			nil,
-			"lifetimeThread"
+			true,
+			"lifetime"
 		)
 	end
 
@@ -732,32 +356,33 @@ function Hitbox:Start()
 		self.Part.Parent = workspace
 	end
 
-	self.RunServiceConnection = self._janitor:Add(RunService.Heartbeat:Connect(function()
-		if self.PartWeld then
-			self:SetCFrame(self.PartWeld.CFrame * (self.PartWeldOffset or CFrameZero))
-		end
+	local untilCheck = 0
+	self.RunServiceConnection = self._janitor:Add(
+		RunService.Heartbeat:Connect(function(deltaTime: number)
+			if self.PartWeld then
+				self:SetCFrame(self.PartWeld.CFrame * (self.PartWeldOffset or CFrame.identity))
+			end
 
-		if self.SpatialOption == Constants.SPATIAL_OPTION.MAGNITUDE then
-			self:_ProcessMagnitude()
-		else
-			local results = self:_GetSpatialResults()
-			self:_ProcessTargets(results)
-		end
+			untilCheck -= deltaTime
+			if untilCheck > 0 then
+				return
+			end
+			untilCheck = math.max(untilCheck + self.CheckInterval, 0)
 
-		self:_FireEvents()
-	end))
+			self:_Check()
+		end),
+		"Disconnect",
+		"heartbeat"
+	)
 end
 
 --[[
 	Stops the hitbox detection without destroying it.
 ]]
 function Hitbox:Stop()
-	self._janitor:Remove("lifetimeThread")
-
-	if self.RunServiceConnection then
-		self.RunServiceConnection:Disconnect()
-		self.RunServiceConnection = nil
-	end
+	self._janitor:Remove("lifetime")
+	self._janitor:Remove("heartbeat")
+	self.RunServiceConnection = nil
 
 	if self.Part then
 		self.Part.Parent = nil
@@ -778,7 +403,7 @@ function Hitbox:SetCFrame(newCFrame: CFrame)
 	self.CFrame = newCFrame
 
 	if self.Part then
-		self.Part.CFrame = newCFrame
+		self.Part.CFrame = getPartCFrame(self)
 	end
 end
 
@@ -816,7 +441,7 @@ function Hitbox:EnableDebug(enabled: boolean)
 
 	if enabled then
 		if not self.Part then
-			self:_GeneratePart()
+			self.Part = self._janitor:Add(newPart(self))
 		end
 
 		if self.Part then
@@ -831,34 +456,6 @@ function Hitbox:EnableDebug(enabled: boolean)
 			end
 		end
 	end
-end
-
-function Hitbox:_GeneratePart()
-	if self.Part then
-		return
-	end
-
-	local part = Instance.new("Part")
-	part.Name = "Hitbox_Debug"
-	part.Color = Constants.DEBUG_PART.COLOR
-	part.Transparency = if self.DebugMode
-		then Constants.DEBUG_PART.VISIBLE_TRANSPARENCY
-		else Constants.DEBUG_PART.INVISIBLE_TRANSPARENCY
-	part.Anchored = true
-	part.Massless = true
-	part.CanCollide = false
-	part.CanTouch = false
-	part.CanQuery = false
-	part.CFrame = self.CFrame
-
-	if typeof(self.Size) == "Vector3" then
-		part.Size = self.Size
-	elseif typeof(self.Size) == "number" then
-		part.Shape = Enum.PartType.Ball
-		part.Size = Vector3.new(self.Size * 2, self.Size * 2, self.Size * 2)
-	end
-
-	self.Part = self._janitor:Add(part)
 end
 
 --[[ Static Methods ]]
@@ -901,13 +498,10 @@ function Hitbox:Destroy()
 		table.remove(HitboxCache, index)
 	end
 
-	if self._janitor and not self._janitor.CurrentlyCleaning then
-		self._janitor:Destroy()
-	end
+	self._janitor:Destroy()
 
-	table.clear(self)
-	setmetatable(self :: any, nil)
-	self = nil
+	table.clear(self :: any)
+	self._destroyed = true
 end
 
 return Hitbox

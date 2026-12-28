@@ -1,6 +1,6 @@
 # EZ Hitbox
 
-[![Wally](https://img.shields.io/badge/Wally-5.0.0-blue)](https://wally.run/package/breezy1214/hitbox?version=5.0.0)
+[![Wally](https://img.shields.io/badge/Wally-5.1.0-blue)](https://wally.run/package/breezy1214/hitbox?version=5.1.0)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 [![Roblox](https://img.shields.io/badge/Platform-Roblox-00A2FF)](https://create.roblox.com/store/asset/104231461734810/Hitbox)
 
@@ -27,7 +27,7 @@ A flexible, high-performance hitbox system for Roblox games with advanced featur
 
 ```toml
 [dependencies]
-Hitbox = "breezy1214/hitbox@5.0.0"
+Hitbox = "breezy1214/hitbox@5.1.0"
 ```
 
 ### Manual Installation
@@ -65,7 +65,9 @@ hit:Start()
 
 - **Universal hit detection** - Works identically on server and client
 - **Precise hit point detection** - Get exact collision positions, normals, and materials
-- **Multiple hitbox shapes** - Support for box, sphere, and custom part shapes
+- **Multiple hitbox shapes** - Support for box, sphere, cylinder, and custom part shapes
+- **One-shot checks** - Ask who is in an area once, without creating a hitbox
+- **Line of sight** - Optionally ignore targets behind walls
 - **Flexible target detection** - Detect humanoids, objects, or both
 - **Velocity prediction** - Compensate for fast-moving hitboxes
 - **Visual debugging** - See your hitboxes in real-time
@@ -265,20 +267,57 @@ end)
 hitbox:Start()
 ```
 
-### One-Shot Area Check
+### Explosion
 
-Check an area without continuous detection:
+Check an area once, without creating a hitbox. This one is a flat disc that does not reach through walls:
 
 ```lua
-local function getCharactersInArea(position, radius)
-    local hitbox = Hitbox.sphere(radius, CFrame.new(position))
-    local targets = hitbox:GetParts()
-    hitbox:Destroy()
-    return targets
-end
+local Hitbox = require(path.to.Hitbox)
 
-local nearbyCharacters = getCharactersInArea(Vector3.new(0, 5, 0), 20)
-print("Found", #nearbyCharacters, "characters")
+local worldParams = RaycastParams.new()
+worldParams.FilterDescendantsInstances = { workspace.Characters } -- Characters do not block the blast
+worldParams.RespectCanCollide = true -- Neither do invisible zones
+
+local characters = Hitbox.query({
+    Size = 15,    -- Radius
+    Height = 16,  -- 8 studs up and 8 studs down
+    CFrame = CFrame.new(explosionPosition),
+    LookIn = { workspace.Characters },
+    LineOfSight = { Params = worldParams, StartHeight = 1.5 },
+})
+
+for _, character in characters do
+    applyExplosionDamage(character, 50)
+end
+```
+
+### Lingering Cloud
+
+Check the same kind of area 4 times a second, and affect each character at most every 6 seconds:
+
+```lua
+local Hitbox = require(path.to.Hitbox)
+
+local cloud = Hitbox.new({
+    Size = 10,
+    Height = 16,
+    CFrame = CFrame.new(cloudPosition),
+    LookIn = { workspace.Characters },
+    CheckInterval = 0.25,
+    DebounceTime = 6,
+    Lifetime = 4,
+    Filter = function(character)
+        return not character:HasTag("Immune")
+    end,
+})
+
+cloud.OnHit:Connect(function(characters)
+    for _, character in characters do
+        poison(character)
+    end
+end)
+
+cloud:Start()
 ```
 
 ## API Reference
@@ -316,6 +355,12 @@ local hitbox = Hitbox.fromPart(workspace.SwordHitbox, {
 })
 ```
 
+### One-Shot Check
+
+#### `Hitbox.query(params: HitboxParams) -> {Model | BasePart}`
+
+Returns the targets inside an area once. Takes the same parameters as `Hitbox.new` and uses the ones that describe the area and its targets. Nothing is started or kept.
+
 ### Constructor
 
 #### `Hitbox.new(params: HitboxParams) -> Hitbox`
@@ -327,20 +372,25 @@ Creates a new hitbox instance with full configuration.
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `Size` | `Vector3 \| number` | Required | Box dimensions or sphere radius |
+| `Height` | `number` | nil | With a radius as `Size`, makes an upright cylinder of this total height |
 | `Part` | `BasePart` | nil | Use existing part's shape (alternative to Size) |
-| `CFrame` | `CFrame` | `CFrame.identity` | Starting position and orientation |
+| `CFrame` | `CFrame` | The `Part`'s, or `CFrame.identity` | Starting position and orientation |
 | `SpatialOption` | `string` | Auto-detected | `"InBox"`, `"InRadius"`, `"InPart"`, or `"Magnitude"` |
 | `LookingFor` | `string` | `"Humanoid"` | `"Humanoid"` or `"Object"` |
 | `Blacklist` | `{Instance}` | `{}` | Instances to exclude from detection |
+| `LookIn` | `{Instance}` | nil | Only look at these characters or parts, and inside these containers |
 | `Tag` | `string` | nil | Only detect instances with this CollectionService tag |
-| `DebounceTime` | `number` | `0` | Cooldown between hitting same target |
+| `Filter` | `(target) -> boolean` | nil | Return `false` to ignore a target. It is not debounced, so it is asked about again next check |
+| `LineOfSight` | `table` | nil | Ignore targets behind something, see [Line of Sight](#line-of-sight) |
+| `DebounceTime` | `number` | `0` | Seconds until the same target can be hit again. **`0` means never again**, not every check |
+| `CheckInterval` | `number` | `0` | Seconds between checks (0 = every frame) |
 | `Lifetime` | `number` | `0` | Auto-destroy after seconds (0 = never) |
 | `AutoStart` | `boolean` | `false` | Start detection immediately |
 | `Debug` | `boolean` | `false` | Show visual representation |
 | `DetectHitPoints` | `boolean` | `false` | Enable precise hit locations |
 | `VelocityPrediction` | `boolean` | `true` | Compensate for movement |
 | `VelocityConstant` | `number` | `6` | Velocity prediction divisor |
-| `DotProductRequirement` | `table` | nil | Directional hit filtering |
+| `DotProductRequirement` | `table` | nil | Directional hit filtering, characters only |
 | `ID` | `string \| number` | nil | Identifier for batch operations |
 
 ### Instance Methods
@@ -359,7 +409,7 @@ Destroys the hitbox and cleans up all resources.
 
 #### `Hitbox:GetParts() -> {Model | BasePart}`
 
-Returns all targets currently inside the hitbox without using events.
+Returns all targets currently inside the hitbox without using events, including ones already hit. To check an area once, use `Hitbox.query` instead.
 
 #### `Hitbox:SetCFrame(cframe: CFrame) -> void`
 
@@ -483,7 +533,32 @@ Limit hits to specific directions using dot product:
 | `"InBox"` | Rectangular areas (default for Vector3) |
 | `"InRadius"` | Spherical areas (default for number) |
 | `"InPart"` | Custom part shapes |
-| `"Magnitude"` | Simple distance checks |
+| `"Magnitude"` | Distance to each target's pivot |
+
+Setting `Height` makes a cylinder instead. It always stands upright, whatever the `CFrame`'s rotation, and is centered on it: `Height = 16` reaches 8 studs up and 8 down.
+
+The first three count a target as soon as any part directly inside its model touches the area, so accessories and held tools do not count. `Magnitude` and cylinders only look at the target's pivot, which for a character is its root part. Use them when the hit area has to match a ring drawn on the ground.
+
+### Where to Look
+
+By default, `Magnitude` and cylinders look at player characters and the direct children of workspace. Characters in a folder are only found with `LookIn`:
+
+```lua
+LookIn = { workspace.Characters, workspace.Bosses.Dragon }
+```
+
+Each entry is a target itself or a container. `Magnitude` and cylinders look at a container's direct children; the other shapes find targets at any depth. With `LookIn`, the other shapes also skip every map part outside it, which makes them much cheaper in a detailed map.
+
+### Line of Sight
+
+```lua
+LineOfSight = {
+    Params = raycastParams, -- Decides what blocks the ray
+    StartHeight = 1.5,      -- Studs above the center the ray starts from (default: 0)
+}
+```
+
+A ray goes from the center to the target's pivot. The target's own parts never block it. Exclude other characters in `Params` unless they should give cover.
 
 ## Migration from v4.x
 
@@ -545,7 +620,8 @@ local hitbox = Hitbox.box(Vector3.new(10, 10, 10), CFrame.new(0, 5, 0))
 2. Always call `:Destroy()` when done
 3. Use appropriate `Lifetime` values for auto-cleanup
 4. Smaller hitboxes perform better than larger ones
-5. Use `Tag` filtering to reduce unnecessary checks
+5. Use `LookIn` to skip map parts, and `Tag` to reduce unnecessary checks
+6. Use `CheckInterval` for areas that linger, and `Hitbox.query` for ones that do not
 
 ## Troubleshooting
 
@@ -556,6 +632,8 @@ local hitbox = Hitbox.box(Vector3.new(10, 10, 10), CFrame.new(0, 5, 0))
 - Verify `LookingFor` matches your target type
 - Enable `Debug = true` to visualize the hitbox
 - If using `Tag`, ensure targets have the correct tag
+- If a target is only hit once, set a `DebounceTime`: the default of `0` never hits it again
+- If NPCs in a folder are missed with `Magnitude` or `Height`, pass the folder in `LookIn`
 
 ### Performance Issues
 

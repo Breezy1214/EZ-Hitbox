@@ -5,6 +5,7 @@ local Constants = {}
 Constants.DEFAULT_VELOCITY_CONSTANT = 6
 Constants.DEFAULT_DEBOUNCE_TIME = 0
 Constants.DEFAULT_LIFETIME = 0
+Constants.DEFAULT_CHECK_INTERVAL = 0
 Constants.DEFAULT_DEBUG_MODE = false
 Constants.DEFAULT_VELOCITY_PREDICTION = true
 Constants.DEFAULT_LOOKING_FOR = "Humanoid" :: "Humanoid"
@@ -15,6 +16,7 @@ Constants.SPATIAL_OPTION = {
 	IN_RADIUS = "InRadius" :: "InRadius",
 	IN_PART = "InPart" :: "InPart",
 	MAGNITUDE = "Magnitude" :: "Magnitude",
+	CYLINDER = "Cylinder" :: "Cylinder",
 }
 
 -- Looking for types
