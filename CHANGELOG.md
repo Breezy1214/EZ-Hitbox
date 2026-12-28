@@ -19,6 +19,7 @@ Nothing has to change in code that uses 5.0.1.
 - Calling `Destroy` again errored, such as after `Lifetime` had already ended the hitbox.
 - `LinkToInstance` left the hitbox in the cache for the rest of the session.
 - `sphere`, `box` and `fromPart` wrote into the params table they were given, so a shared table carried a `CFrame` over to the next hitbox.
+- Starting a destroyed hitbox gave an unclear error.
 - Starting a hitbox twice, such as with `AutoStart` and `Start`, ran two loops, and `Stop` only ended one.
 - Every hit with a `DebounceTime` left a finished thread in the hitbox until it was destroyed.
 - After `ClearTaggedCharacters` or `ClearTaggedObjects`, the previous debounce could end the next one early.
@@ -34,3 +35,4 @@ Nothing has to change in code that uses 5.0.1.
 ### Internal
 
 - `SendingChars`, `SendingObjects` and most underscore methods are gone, and `TaggedChars` and `TaggedObjects` hold the time each target can be hit again.
+- A destroyed hitbox keeps its other fields instead of being emptied, so code that is still running a check can finish.

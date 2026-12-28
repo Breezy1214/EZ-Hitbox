@@ -33,12 +33,6 @@ local function expect(actual: any, expected: any, label: string)
 	end
 end
 
-local function expectError(callback: () -> (), label: string)
-	if pcall(callback) then
-		error(`{label}: expected an error`, 2)
-	end
-end
-
 local function at(x: number, y: number?, z: number?): CFrame
 	return CFrame.new(ORIGIN + Vector3.new(x, y or 0, z or 0))
 end
@@ -62,9 +56,9 @@ local function newPart(cframe: CFrame, size: Vector3, parent: any): any
 	return part
 end
 
-local function newFolder(parent: any?): any
+local function newFolder(): any
 	local folder = own(Instance.new("Folder"))
-	folder.Parent = parent or workspace
+	folder.Parent = workspace
 
 	return folder
 end
@@ -390,6 +384,17 @@ regression("accessories and held tools do not widen a character", function(Hitbo
 	expect(#newHitbox(Hitbox, { Size = 5, CFrame = at(0) }):GetParts(), 0, "found")
 end)
 
+new("a blacklisted limb does not hide the rest of its character", function(Hitbox)
+	local folder = newFolder()
+	local character = newCharacter(at(0), folder)
+
+	for _, limb in { "Arm", "HumanoidRootPart" } do
+		local blacklist = { character:FindFirstChild(limb) }
+		local params = { Size = 5, CFrame = at(0), LookIn = { folder }, Blacklist = blacklist }
+		expect(#Hitbox.query(params), 1, `found without its {limb}`)
+	end
+end)
+
 regression("ClearHitboxesByID destroys only the hitboxes with that ID", function(Hitbox)
 	local first = newHitbox(Hitbox, { Size = 5, CFrame = at(0), ID = "suite" })
 	local second = newHitbox(Hitbox, { Size = 5, CFrame = at(0), ID = "other" })
@@ -614,9 +619,8 @@ new("a cylinder's debug part matches it", function(Hitbox)
 end)
 
 new("Height needs a radius", function(Hitbox)
-	expectError(function()
-		Hitbox.query({ Size = Vector3.one, Height = 4 })
-	end, "Vector3 size")
+	local success = pcall(Hitbox.query, { Size = Vector3.one, Height = 4 })
+	expect(success, false, "query with a Vector3 size")
 end)
 
 new("LineOfSight skips targets behind a wall", function(Hitbox)
@@ -684,6 +688,42 @@ new("Filter decides which targets count, before they are debounced", function(Hi
 	frames(3)
 	expect(calls, callsAtHit, "filter calls while debounced")
 	expect(#hitbox:GetParts(), 1, "found by GetParts")
+end)
+
+new("Filter can destroy the hitbox", function(Hitbox)
+	for index = 1, 2 do
+		newPart(at(index), Vector3.one, workspace)
+	end
+
+	for _, spatialOption in { "InRadius", "Magnitude" } do
+		local hitbox
+		hitbox = newHitbox(Hitbox, {
+			Size = 5,
+			CFrame = at(0),
+			SpatialOption = spatialOption,
+			LookingFor = "Object",
+			LineOfSight = { Params = newWorldParams({}) },
+			Filter = function()
+				hitbox:Destroy()
+				return true
+			end,
+		})
+		local log = newLog(hitbox.HitObject)
+		hitbox:Start()
+		frames(3)
+		expect(#log, 0, `{spatialOption} times fired`)
+	end
+end)
+
+fix("a destroyed hitbox cannot start again", function(Hitbox)
+	local hitbox = newHitbox(Hitbox, { Size = 5, CFrame = at(0) })
+	hitbox:Destroy()
+
+	local _, message = pcall(function()
+		hitbox:Start()
+	end)
+	expect(string.find(tostring(message), "destroyed hitbox") ~= nil, true, "a clear error")
+	expect(hitbox.RunServiceConnection, nil, "connection")
 end)
 
 new("LookIn finds characters inside a folder", function(Hitbox)

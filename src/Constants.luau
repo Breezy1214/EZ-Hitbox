@@ -16,7 +16,6 @@ Constants.SPATIAL_OPTION = {
 	IN_RADIUS = "InRadius" :: "InRadius",
 	IN_PART = "InPart" :: "InPart",
 	MAGNITUDE = "Magnitude" :: "Magnitude",
-	CYLINDER = "Cylinder" :: "Cylinder",
 }
 
 -- Looking for types

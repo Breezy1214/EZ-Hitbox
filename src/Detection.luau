@@ -9,17 +9,13 @@ local HIT_POINT_OVERSHOOT = 100
 
 local Detection = {}
 
-local function sameItems(list: { Instance }?, snapshot: { Instance }?): boolean
-	if not list or not snapshot then
-		return list == snapshot
-	end
-
-	if #list ~= #snapshot then
+local function sameItems(list: { Instance }, other: { Instance }): boolean
+	if #list ~= #other then
 		return false
 	end
 
 	for index, item in list do
-		if item ~= snapshot[index] then
+		if item ~= other[index] then
 			return false
 		end
 	end
@@ -27,37 +23,23 @@ local function sameItems(list: { Instance }?, snapshot: { Instance }?): boolean
 	return true
 end
 
--- Callers may edit both lists in place, so the params are only reused while the lists still match.
+-- Callers may edit both lists in place, so the params are only reused while the filter still matches.
 local function getOverlapParams(area: Types.Area): OverlapParams
+	local filterType = if area.LookIn then Enum.RaycastFilterType.Include else Enum.RaycastFilterType.Exclude
+	local filtered: { Instance } = table.clone(area.LookIn or area.Blacklist or {})
+	if area.Part and not area.LookIn then
+		table.insert(filtered, area.Part)
+	end
+
 	local cache = area._overlapCache
-	if
-		cache
-		and cache.Part == area.Part
-		and sameItems(area.Blacklist, cache.Blacklist)
-		and sameItems(area.LookIn, cache.LookIn)
-	then
+	if cache and cache.Params.FilterType == filterType and sameItems(filtered, cache.Filtered) then
 		return cache.Params
 	end
 
 	local params = OverlapParams.new()
-	if area.LookIn then
-		params.FilterType = Enum.RaycastFilterType.Include
-		params.FilterDescendantsInstances = area.LookIn
-	else
-		local excluded = if area.Blacklist then table.clone(area.Blacklist) else {}
-		if area.Part then
-			table.insert(excluded, area.Part)
-		end
-		params.FilterType = Enum.RaycastFilterType.Exclude
-		params.FilterDescendantsInstances = excluded
-	end
-
-	area._overlapCache = {
-		Params = params,
-		Part = area.Part,
-		Blacklist = if area.Blacklist then table.clone(area.Blacklist) else nil,
-		LookIn = if area.LookIn then table.clone(area.LookIn) else nil,
-	}
+	params.FilterType = filterType
+	params.FilterDescendantsInstances = filtered
+	area._overlapCache = { Params = params, Filtered = filtered }
 
 	return params
 end
@@ -83,26 +65,31 @@ local function isKind(instance: Instance, lookingFor: string): boolean
 	return instance:IsA("BasePart")
 end
 
-local function append(list: { Instance }, items: { Instance })
-	table.move(items, 1, #items, #list + 1, list)
-end
-
 local function listCandidates(area: Types.Area): { Instance }
-	local wantsCharacters = area.LookingFor == Constants.LOOKING_FOR.HUMANOID
+	local lookingFor = area.LookingFor
+	local wantsCharacters = lookingFor == Constants.LOOKING_FOR.HUMANOID
 	local candidates: { Instance } = {}
+
+	local function addAll(instances: { Instance })
+		for _, instance in instances do
+			if isKind(instance, lookingFor) then
+				table.insert(candidates, instance)
+			end
+		end
+	end
 
 	if area.LookIn then
 		for _, entry in area.LookIn do
-			if isKind(entry, area.LookingFor) then
+			if isKind(entry, lookingFor) then
 				table.insert(candidates, entry)
 			else
-				append(candidates, entry:GetChildren())
+				addAll(entry:GetChildren())
 			end
 		end
 	elseif area.Tag then
 		for _, tagged in CollectionService:GetTagged(area.Tag) do
 			local candidate = if wantsCharacters and not tagged:IsA("Model") then tagged.Parent else tagged
-			if candidate then
+			if candidate and isKind(candidate, lookingFor) then
 				table.insert(candidates, candidate)
 			end
 		end
@@ -110,11 +97,11 @@ local function listCandidates(area: Types.Area): { Instance }
 		if wantsCharacters then
 			for _, player in Players:GetPlayers() do
 				if player.Character then
-					table.insert(candidates, player.Character)
+					addAll({ player.Character })
 				end
 			end
 		end
-		append(candidates, workspace:GetChildren())
+		addAll(workspace:GetChildren())
 	end
 
 	return candidates
@@ -136,9 +123,8 @@ local function isExcluded(area: Types.Area, instance: Instance): boolean
 	return false
 end
 
-local function isInReach(area: Types.Area, position: Vector3): boolean
+local function isInReach(area: Types.Area, offset: Vector3): boolean
 	local radius = area.Size :: number
-	local offset = position - area.CFrame.Position
 
 	if area.Height then
 		return math.abs(offset.Y) <= area.Height / 2 and Vector3.new(offset.X, 0, offset.Z).Magnitude <= radius
@@ -170,62 +156,69 @@ local function isInSight(area: Types.Area, sight: Types.LineOfSight, target: Ins
 	return result == nil or result.Instance == target or result.Instance:IsDescendantOf(target)
 end
 
+local function getPosition(target: any, isCharacter: boolean): Vector3
+	return if isCharacter then target:GetPivot().Position else target.Position
+end
+
+local function isTarget(area: Types.Area, center: Vector3, instance: Instance, isMeasured: boolean): boolean
+	-- Without LookIn, measured areas list their candidates by tag
+	local checksTag = area.Tag ~= nil and (not isMeasured or area.LookIn ~= nil)
+	if checksTag and not CollectionService:HasTag(instance, area.Tag :: string) then
+		return false
+	end
+
+	local isCharacter = area.LookingFor == Constants.LOOKING_FOR.HUMANOID
+	local position = getPosition(instance, isCharacter)
+	-- A measured area can list the whole workspace, so distance goes before the blacklist
+	if isMeasured and (not isInReach(area, position - center) or isExcluded(area, instance)) then
+		return false
+	end
+
+	local requirement = area.DotProductRequirement
+	local sight = area.LineOfSight
+
+	return (not isCharacter or not requirement or isInDirection(requirement, position))
+		and (not area.Filter or area.Filter(instance))
+		and (not sight or isInSight(area, sight, instance, position))
+end
+
 --[[
 	Returns every target inside the area, each one once.
 
-	Magnitude and Cylinder list candidates and measure to their pivot. The other options ask the
-	engine which parts overlap the area.
+	Magnitude lists candidates and measures to their pivot. The other options ask the engine which
+	parts overlap the area.
 
 	@param skipped { [Instance]: any }? - Targets to leave out
 ]]
 function Detection.findTargets(area: Types.Area, skipped: { [Instance]: any }?): { any }
-	local wantsCharacters = area.LookingFor == Constants.LOOKING_FOR.HUMANOID
 	local isMeasured = area.SpatialOption == Constants.SPATIAL_OPTION.MAGNITUDE
-		or area.SpatialOption == Constants.SPATIAL_OPTION.CYLINDER
-	local checksExclusions = isMeasured or area.LookIn ~= nil
-	local tag = if isMeasured and not area.LookIn then nil else area.Tag
+	local usesParent = not isMeasured and area.LookingFor == Constants.LOOKING_FOR.HUMANOID
+	local checksParts = not isMeasured and area.LookIn ~= nil
+	local center = area.CFrame.Position
 
 	local targets: { any } = {}
 	local seen: { [Instance]: boolean } = {}
 	local candidates: { Instance } = if isMeasured then listCandidates(area) else queryParts(area) :: { any }
 
 	for _, candidate in candidates do
-		local target: any = if wantsCharacters and not isMeasured then candidate.Parent else candidate
+		local target = if usesParent then candidate.Parent else candidate
 		if not target or seen[target] or (skipped and skipped[target]) then
 			continue
 		end
 
-		if checksExclusions and isExcluded(area, candidate) then
+		-- A blacklisted limb must not stop the rest of its character from counting
+		if checksParts and isExcluded(area, candidate) then
 			continue
 		end
+
 		seen[target] = true
-
-		if not isKind(target, area.LookingFor) or (tag and not CollectionService:HasTag(target, tag)) then
+		if usesParent and not isKind(target, area.LookingFor) then
 			continue
 		end
 
-		local position: Vector3 = if wantsCharacters then target:GetPivot().Position else target.Position
-		if isMeasured and not isInReach(area, position) then
-			continue
+		if isTarget(area, center, target, isMeasured) then
+			table.insert(targets, target)
 		end
-
-		if
-			wantsCharacters
-			and area.DotProductRequirement
-			and not isInDirection(area.DotProductRequirement, position)
-		then
-			continue
-		end
-
-		if area.Filter and not area.Filter(target) then
-			continue
-		end
-
-		if area.LineOfSight and not isInSight(area, area.LineOfSight, target, position) then
-			continue
-		end
-
-		table.insert(targets, target)
 	end
 
 	return targets
@@ -237,8 +230,7 @@ function Detection.getHitPoints(center: Vector3, targets: { any }): { Types.HitP
 
 	local hitPoints: { Types.HitPointData } = {}
 	for _, target in targets do
-		local position: Vector3 = if target:IsA("Model") then target:GetPivot().Position else target.Position
-		local offset = position - center
+		local offset = getPosition(target, target:IsA("Model")) - center
 		if offset.Magnitude == 0 then
 			continue
 		end

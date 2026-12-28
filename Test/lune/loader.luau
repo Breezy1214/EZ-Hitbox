@@ -22,8 +22,6 @@ function Node.__index(node, key)
 		return function(_, name: string)
 			return children[name]
 		end
-	elseif key == "GetAttribute" then
-		return function() end
 	end
 
 	return children[key]

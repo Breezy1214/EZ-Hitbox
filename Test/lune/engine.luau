@@ -28,26 +28,24 @@ local SUPERCLASS = {
 }
 
 -- Lune has no Random, and the suite only needs repeatable numbers.
-local function createRandom()
-	return {
-		new = function(seed: number)
-			local state = seed
-			return {
-				NextNumber = function(_, minimum: number, maximum: number): number
-					state = (state * 16807) % 2147483647
-					return minimum + (maximum - minimum) * state / 2147483647
-				end,
-			}
-		end,
-	}
-end
+local Random = {
+	new = function(seed: number)
+		local state = seed
+		return {
+			NextNumber = function(_, minimum: number, maximum: number): number
+				state = (state * 16807) % 2147483647
+				return minimum + (maximum - minimum) * state / 2147483647
+			end,
+		}
+	end,
+}
 
 local Engine = {}
 
 function Engine.new()
 	local typeNames = setmetatable({}, { __mode = "k" })
 	local instanceData = setmetatable({}, { __mode = "k" })
-	local counts = { overlapParams = 0, humanoidLookups = 0, partsReturned = 0, raycasts = 0 }
+	local counts = { overlapParams = 0, humanoidLookups = 0, partsReturned = 0 }
 	local game, workspace
 
 	local Connection = {}
@@ -81,8 +79,7 @@ function Engine.new()
 
 	local scriptErrors = newSignal()
 
-	local fire
-	function fire(signal, ...)
+	local function fire(signal, ...)
 		for _, connection in table.clone(signal.connections) do
 			if connection.Connected then
 				task.spawn(function(...)
@@ -132,8 +129,6 @@ function Engine.new()
 			if value then
 				table.insert(instanceData[value].children, instance)
 			end
-		elseif key == "Position" then
-			data.properties.CFrame = CFrame.new(value) * data.properties.CFrame.Rotation
 		else
 			data.properties[key] = value
 		end
@@ -185,11 +180,22 @@ function Engine.new()
 	function methods:GetDescendants()
 		local list = {}
 		for _, child in instanceData[self].children do
+			local descendants = child:GetDescendants()
 			table.insert(list, child)
-			table.move(child:GetDescendants(), 1, #child:GetDescendants(), #list + 1, list)
+			table.move(descendants, 1, #descendants, #list + 1, list)
 		end
 
 		return list
+	end
+
+	function methods:FindFirstChild(name: string)
+		for _, child in instanceData[self].children do
+			if child.Name == name then
+				return child
+			end
+		end
+
+		return nil
 	end
 
 	function methods:FindFirstChildOfClass(className: string)
@@ -220,7 +226,7 @@ function Engine.new()
 			return self.CFrame
 		end
 
-		return if self.PrimaryPart then self.PrimaryPart.CFrame else self.WorldPivot or CFrame.identity
+		return if self.PrimaryPart then self.PrimaryPart.CFrame else CFrame.identity
 	end
 
 	function methods:HasTag(tag: string): boolean
@@ -386,7 +392,6 @@ function Engine.new()
 	end
 
 	function methods:Raycast(origin, direction, params)
-		counts.raycasts += 1
 		local nearest, hit = math.huge, nil
 		for _, part in
 			query(params, function()
@@ -454,10 +459,10 @@ function Engine.new()
 	end
 
 	local services = {
-		ScriptContext = { Error = scriptErrors },
 		CollectionService = CollectionService,
 		Players = players,
 		RunService = RunService,
+		ScriptContext = { Error = scriptErrors },
 		Workspace = workspace,
 	}
 
@@ -491,7 +496,7 @@ function Engine.new()
 				counts.overlapParams += 1
 			end),
 			RaycastParams = newParamsClass(function() end),
-			Random = createRandom(),
+			Random = Random,
 			Vector3 = Vector3,
 			game = game,
 			task = task,

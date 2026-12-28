@@ -43,7 +43,7 @@ local CYLINDER_ROTATION = CFrame.Angles(0, 0, math.pi / 2)
 --[[ Helper Functions ]]
 
 local function getPartCFrame(area: Types.Area): CFrame
-	if area.SpatialOption == Constants.SPATIAL_OPTION.CYLINDER then
+	if area.Height then
 		return CFrame.new(area.CFrame.Position) * CYLINDER_ROTATION
 	end
 	return area.CFrame
@@ -86,7 +86,7 @@ local function newArea(params: Types.HitboxParams): Types.Area
 
 	if params.Height then
 		assert(typeof(size) == "number", "[EZ-Hitbox] Height needs Size to be a radius!")
-		spatialOption = Constants.SPATIAL_OPTION.CYLINDER
+		spatialOption = Constants.SPATIAL_OPTION.MAGNITUDE
 	elseif typeof(size) == "Vector3" then
 		spatialOption = spatialOption or Constants.SPATIAL_OPTION.IN_BOX
 	elseif typeof(size) == "number" then
@@ -298,8 +298,8 @@ end
 
 -- Fire events for targets that are not on cooldown
 function Hitbox:_Check()
-	local isLookingForCharacters = self.LookingFor == Constants.LOOKING_FOR.HUMANOID
-	local tagged: { [any]: number } = if isLookingForCharacters then self.TaggedChars else self.TaggedObjects :: any
+	local wantsCharacters = self.LookingFor == Constants.LOOKING_FOR.HUMANOID
+	local tagged: { [any]: number } = if wantsCharacters then self.TaggedChars else self.TaggedObjects :: any
 	local now = os.clock()
 
 	for target, readyAt in tagged do
@@ -319,8 +319,8 @@ function Hitbox:_Check()
 	end
 
 	local hitPoints = if self.DetectHitPoints then Detection.getHitPoints(self.CFrame.Position, targets) else {}
-	local hitSignal = if isLookingForCharacters then self.OnHit else self.HitObject
-	local pointSignal = if isLookingForCharacters then self.OnHitWithPoint else self.HitObjectWithPoint
+	local hitSignal = if wantsCharacters then self.OnHit else self.HitObject
+	local pointSignal = if wantsCharacters then self.OnHitWithPoint else self.HitObjectWithPoint
 
 	hitSignal:Fire(targets)
 	if #hitPoints > 0 then
@@ -341,6 +341,8 @@ end
 	Starts the hitbox
 ]]
 function Hitbox:Start()
+	assert(not self._destroyed, "[EZ-Hitbox] Cannot start a destroyed hitbox!")
+
 	-- Handle lifetime auto-destroy
 	if self.Lifetime > 0 then
 		self._janitor:Add(
@@ -499,9 +501,8 @@ function Hitbox:Destroy()
 	end
 
 	self._janitor:Destroy()
-
-	table.clear(self :: any)
-	self._destroyed = true
+	self:ClearTaggedCharacters()
+	self:ClearTaggedObjects()
 end
 
 return Hitbox

@@ -68,16 +68,14 @@ export type HitboxParams = {
 
 export type OverlapCache = {
 	Params: OverlapParams,
-	Part: BasePart?,
-	Blacklist: { Instance }?,
-	LookIn: { Instance }?,
+	Filtered: { Instance },
 }
 
 export type Area = {
 	Size: Vector3 | number,
 	Height: number?,
 	CFrame: CFrame,
-	SpatialOption: "InBox" | "InRadius" | "InPart" | "Magnitude" | "Cylinder",
+	SpatialOption: "InBox" | "InRadius" | "InPart" | "Magnitude",
 	LookingFor: "Humanoid" | "Object",
 	Part: BasePart?,
 	Blacklist: { Instance }?,

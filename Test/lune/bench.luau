@@ -6,7 +6,7 @@
 	code: the engine's query is replaced by a stored result, and its real cost is not included.
 ]]
 
-local CHECKS = 2000
+local CHECKS = 1000
 local FRAME = 1 / 60
 
 local Bench = {}
@@ -64,7 +64,7 @@ function Bench.run(Hitbox: any, engine: any)
 
 		print(
 			string.format(
-				"%-46s %6.1f us   params %d, parts %d, humanoid lookups %d",
+				"%-48s %6.1f us   params %d, parts %d, humanoid lookups %d",
 				label,
 				best / CHECKS * 1e6,
 				perCheck.overlapParams,
@@ -82,6 +82,29 @@ function Bench.run(Hitbox: any, engine: any)
 		engine.step(FRAME)
 	end)
 	running:Destroy()
+
+	local loose = {}
+	for index = 1, 1000 do
+		table.insert(loose, newPart(Vector3.new(index, 0, 50), workspace))
+	end
+	local blacklist = { caster, street, table.unpack(loose, 1, 3) }
+	for _, lookingFor in { "Humanoid", "Object" } do
+		local measured = Hitbox.new({
+			Size = 20,
+			CFrame = center,
+			SpatialOption = "Magnitude",
+			LookingFor = lookingFor,
+			Blacklist = blacklist,
+		})
+		measured:Start()
+		report(`running Magnitude, 1000 loose parts, {lookingFor}`, function()
+			engine.step(FRAME)
+		end)
+		measured:Destroy()
+	end
+	for _, part in loose do
+		part:Destroy()
+	end
 
 	report("one-shot, a hitbox built and destroyed", function()
 		local hitbox = Hitbox.new({ Size = size, CFrame = center, Blacklist = { caster } })
