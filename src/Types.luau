@@ -21,10 +21,15 @@ export type HitPointData = {
 	Material: Enum.Material,
 }
 
+export type LineOfSight = {
+	Params: RaycastParams, -- What can block the ray
+	StartHeight: number?, -- Studs above the center the ray starts from (default: 0)
+}
 
 export type HitboxParams = {
 	-- Shape definition
 	Size: (Vector3 | number)?, -- Vector3 for box, number for sphere/radius
+	Height: number?, -- With a number Size: an upright cylinder of this total height
 	Part: BasePart?, -- Use existing part's shape
 
 	-- Legacy support (deprecated, use Size instead)
@@ -32,17 +37,21 @@ export type HitboxParams = {
 	InitialCframe: CFrame?, -- Deprecated: use CFrame instead
 	LifeTime: number?, -- Deprecated: use Lifetime instead
 
-	-- Core settings 
-	CFrame: CFrame?, -- Initial position (default: CFrame.identity)
+	-- Core settings
+	CFrame: CFrame?, -- Initial position (default: the Part's CFrame, or CFrame.identity)
 	SpatialOption: ("InBox" | "InRadius" | "InPart" | "Magnitude")?, -- Detection method (auto-detected)
 	LookingFor: ("Humanoid" | "Object")?, -- What to detect (default: "Humanoid")
 
 	-- Filtering
 	Blacklist: { Instance }?, -- Instances to ignore
+	LookIn: { Instance }?, -- Only look at these characters or parts, and inside these containers
 	Tag: string?, -- Only detect instances with this CollectionService tag (optional)
+	Filter: ((target: any) -> boolean)?, -- Return false to ignore a target; it is not debounced
+	LineOfSight: LineOfSight?, -- Ignore targets with something between them and the center
 
 	-- Timing
-	DebounceTime: number?, -- Cooldown per target (default: 0)
+	DebounceTime: number?, -- Seconds until a target can be hit again (default: 0 = never again)
+	CheckInterval: number?, -- Seconds between checks (default: 0 = every frame)
 	Lifetime: number?, -- Auto-destroy after N seconds (default: 0 = never)
 	AutoStart: boolean?, -- Start detection immediately (default: false)
 
@@ -51,10 +60,31 @@ export type HitboxParams = {
 	DetectHitPoints: boolean?, -- Enable hit position data (default: false)
 	VelocityPrediction: boolean?, -- Predict movement (default: true)
 	VelocityConstant: number?, -- Velocity prediction divisor (default: 6)
-	DotProductRequirement: DotProductRequirement?, -- Directional filtering
+	DotProductRequirement: DotProductRequirement?, -- Directional filtering, characters only
 
 	-- Internal
 	ID: (string | number)?, -- For batch operations
+}
+
+export type OverlapCache = {
+	Params: OverlapParams,
+	Filtered: { Instance },
+}
+
+export type Area = {
+	Size: Vector3 | number,
+	Height: number?,
+	CFrame: CFrame,
+	SpatialOption: "InBox" | "InRadius" | "InPart" | "Magnitude",
+	LookingFor: "Humanoid" | "Object",
+	Part: BasePart?,
+	Blacklist: { Instance }?,
+	LookIn: { Instance }?,
+	Tag: string?,
+	Filter: ((target: any) -> boolean)?,
+	LineOfSight: LineOfSight?,
+	DotProductRequirement: DotProductRequirement?,
+	_overlapCache: OverlapCache?,
 }
 
 type Character = Model & {
@@ -80,47 +110,40 @@ type Character = Model & {
 	["RightLowerLeg"]: Part,
 }
 
-export type Hitbox = {
+export type Hitbox = Area & {
 	-- Public Fields
-	Size: Vector3 | number,
-	CFrame: CFrame,
-	SpatialOption: "InBox" | "InRadius" | "InPart" | "Magnitude",
-	LookingFor: "Humanoid" | "Object",
 	DebounceTime: number,
-	Part: BasePart?,
-	DotProductRequirement: DotProductRequirement?,
+	CheckInterval: number,
 	ID: (string | number)?,
-	Blacklist: { Instance }?,
-	Tag: string?,
 	VelocityPrediction: boolean,
 	VelocityConstant: number,
 	DebugMode: boolean,
 	Lifetime: number,
 	DetectHitPoints: boolean,
 
-	-- Events 
+	-- Events
 	OnHit: any,
 	HitObject: any,
 	OnHitWithPoint: any,
 	HitObjectWithPoint: any,
 
 	-- Internal
-	TaggedChars: { [Model]: boolean },
-	TaggedObjects: { [BasePart]: boolean },
-	SendingChars: { Model },
-	SendingObjects: { BasePart },
+	TaggedChars: { [Model]: number }, -- When each target can be hit again
+	TaggedObjects: { [BasePart]: number },
 	RunServiceConnection: RBXScriptConnection?,
 	PartWeld: BasePart?,
 	PartWeldOffset: CFrame?,
 	_janitor: JanitorType,
 	_destroyed: boolean?,
-	_lifetimeThread: thread?,
 
 	-- Constructor & Factory Methods
 	new: (HitboxParams) -> Hitbox,
 	sphere: (radius: number, cframe: CFrame?, params: HitboxParams?) -> Hitbox,
 	box: (size: Vector3, cframe: CFrame?, params: HitboxParams?) -> Hitbox,
 	fromPart: (part: BasePart, params: HitboxParams?) -> Hitbox,
+
+	-- One-Shot Check
+	query: (HitboxParams) -> { any },
 
 	-- Instance Methods
 	Start: (self: Hitbox) -> (),
@@ -142,12 +165,7 @@ export type Hitbox = {
 	GetHitboxCache: () -> { Hitbox },
 
 	-- Private
-	_ProcessTargets: (self: Hitbox, results: { BasePart }) -> (),
-	_ProcessMagnitude: (self: Hitbox) -> (),
-	_FireEvents: (self: Hitbox) -> (),
-	_GeneratePart: (self: Hitbox) -> (),
-	_GetSpatialResults: (self: Hitbox) -> { BasePart },
-	_CheckDotProduct: (self: Hitbox, targetPosition: Vector3) -> boolean,
+	_Check: (self: Hitbox) -> (),
 }
 
 return Types
